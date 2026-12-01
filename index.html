@@ -84,6 +84,12 @@ label.f{display:block;margin:12px 0 0;font-size:13px;color:var(--mut)}
 .cd.today b{background:var(--ink);color:var(--bg);border-radius:99px;padding:0 6px}
 .cd.sel{background:color-mix(in srgb,var(--ink) 10%,var(--bg));box-shadow:inset 0 0 0 2px var(--ink)}
 h2 .btn.sm{font-weight:500}
+.seg.s3{grid-template-columns:repeat(3,1fr);margin-bottom:6px}.seg.per button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}
+.legend{display:flex;gap:14px;font-size:13px;flex-wrap:wrap}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.pfig{position:relative;height:170px;margin:6px 0 4px}.pfig>svg{position:absolute;inset:0;width:100%;height:100%}
+.ptab tbody tr.prow{cursor:pointer}.ptab tr.zero td{color:var(--mut)!important}.ptab tr.open td{background:var(--soft);font-weight:700}
+.ptab tfoot td{font-weight:700;border-top:2px solid var(--ink)}.ptab td.num,.ptab th.num{white-space:nowrap}
+.pdet td{padding:0 0 0 8px;background:var(--soft)}.pdet .row{padding:8px 4px}
 </style>
 </head>
 <body>
@@ -217,6 +223,28 @@ const Core = (() => {
     const end = balances(s, txs, month + '-' + String(lastDay(month)).padStart(2, '0'));
     for (const a of allAccts(s)) byAcct[a.id].end = end[a.id];
     return { income, expense, net: income - expense, byCat, byAcct, byMethod };
+  }
+
+  // ---------- 기간별 합계 (이체·카드대금 제외) ----------
+  function addDays(d, n) { const t = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) + n * 864e5; return new Date(t).toISOString().slice(0, 10); }
+  function mondayOf(d) { const wd = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10))).getUTCDay(); return addDays(d, -((wd + 6) % 7)); }
+  function sumRange(txs, from, to) {
+    let i = 0, o = 0;
+    for (const t of txs) { if (t.date < from || t.date > to) continue; if (t.type === 'in') i += t.amount; else if (t.type === 'out') o += t.amount; }
+    return { in: i, out: o, net: i - o };
+  }
+  function periodRows(s, txs, kind, month, today) {
+    const rows = [];
+    if (kind === 'day') {
+      const ld = lastDay(month);
+      for (let d = 1; d <= ld; d++) { const ds = month + '-' + String(d).padStart(2, '0'); rows.push({ key: ds, from: ds, to: ds, ...sumRange(txs, ds, ds) }); }
+    } else if (kind === 'week') {
+      const first = month + '-01', last = month + '-' + String(lastDay(month)).padStart(2, '0');
+      for (let w = mondayOf(first); w <= last; w = addDays(w, 7)) { const e = addDays(w, 6); rows.push({ key: w, from: w, to: e, ...sumRange(txs, w, e) }); }
+    } else {
+      for (const m of monthRange(s, txs, today)) { const e = m + '-' + String(lastDay(m)).padStart(2, '0'); rows.push({ key: m, from: m + '-01', to: e, ...sumRange(txs, m + '-01', e) }); }
+    }
+    return rows;
   }
 
   function dueDate(month, day) {
@@ -355,10 +383,49 @@ const Core = (() => {
       fx.push(row);
     });
 
+    // ④ 기간별 (일별·주간) — 기록 첫날 ~ 출력일
+    const pd = [];
+    const dates = txs.map(t => t.date).sort();
+    pd.push([TITLE('기간별 입금·지출 합계 (이체·카드대금 제외, 주간 = 월~일)')]);
+    if (dates.length) {
+      const d0 = dates[0], d1 = dates[dates.length - 1] > today ? dates[dates.length - 1] : today;
+      pd.push([]);
+      pd.push([TITLE('일별')]);
+      pd.push(['날짜', '요일', '입금', '지출', '차액'].map(H));
+      const WDK = ['일', '월', '화', '수', '목', '금', '토'];
+      const dayStart = pd.length + 1;
+      for (let d = d0; d <= d1; d = addDays(d, 1)) {
+        const r = pd.length + 1, x = sumRange(txs, d, d);
+        const wd = new Date(d + 'T00:00:00Z').getUTCDay();
+        pd.push([{ t: 'n', v: serial(d), z: DATE }, S(WDK[wd], undefined, wd === 0 ? fontOf(COLORS.type.out) : wd === 6 ? fontOf(COLORS.type.in) : undefined),
+          { ...N(x.in, `SUMIFS(${rng('F')},${rng('A')},A${r},${rng('D')},"입금")`), st: fontOf(COLORS.type.in) },
+          { ...N(x.out, `SUMIFS(${rng('G')},${rng('A')},A${r},${rng('D')},"출금")`), st: fontOf(COLORS.type.out) },
+          N(x.net, `C${r}-D${r}`)]);
+      }
+      const dayEnd = pd.length;
+      const all = sumRange(txs, d0, d1);
+      pd.push([H('합계'), H(''), N(all.in, `SUM(C${dayStart}:C${dayEnd})`), N(all.out, `SUM(D${dayStart}:D${dayEnd})`), N(all.net, `SUM(E${dayStart}:E${dayEnd})`)]);
+      pd.push([]);
+      pd.push([TITLE('주간')]);
+      pd.push(['시작(월)', '종료(일)', '입금', '지출', '차액'].map(H));
+      const wkStart = pd.length + 1;
+      for (let w = mondayOf(d0); w <= d1; w = addDays(w, 7)) {
+        const r = pd.length + 1, e = addDays(w, 6), x = sumRange(txs, w, e);
+        pd.push([{ t: 'n', v: serial(w), z: DATE }, { t: 'n', v: serial(e), z: DATE },
+          { ...N(x.in, `SUMIFS(${rng('F')},${rng('A')},">="&A${r},${rng('A')},"<="&B${r},${rng('D')},"입금")`), st: fontOf(COLORS.type.in) },
+          { ...N(x.out, `SUMIFS(${rng('G')},${rng('A')},">="&A${r},${rng('A')},"<="&B${r},${rng('D')},"출금")`), st: fontOf(COLORS.type.out) },
+          N(x.net, `C${r}-D${r}`)]);
+      }
+      const wkEnd = pd.length;
+      const wa = sumRange(txs, mondayOf(d0), addDays(mondayOf(d1), 6));
+      pd.push([H('합계'), H(''), N(wa.in, `SUM(C${wkStart}:C${wkEnd})`), N(wa.out, `SUM(D${wkStart}:D${wkEnd})`), N(wa.net, `SUM(E${wkStart}:E${wkEnd})`)]);
+    } else pd.push([S('기록 없음')]);
+
     return [
       { name: '거래내역', rows: tx, cols: [11, 9, 13, 9, 18, 12, 12, 18, 13, 18] },
       { name: '월별요약', rows: sm, cols: [16, 14, 13, 13, 13, ...A.map(() => 14), 13] },
       { name: '고정지출', rows: fx, cols: [12, ...s.fixed.flatMap(() => [14, 10])] },
+      { name: '기간별', rows: pd, cols: [12, 12, 14, 14, 14] },
     ];
   }
 
@@ -379,7 +446,7 @@ const Core = (() => {
     return wb;
   }
 
-  return { allAccts, normalize, cardOf, isCredit, methodLabel, COLORS, acctColor, catColor, defaultSettings, legs, balances, monthOf, monthRange, monthSummary, fixedStatus, dueDate, workbookSpec, toWorkbook, toInt, sortTx, outCats, acctName, addMonth, lastDay };
+  return { periodRows, sumRange, mondayOf, addDays, allAccts, normalize, cardOf, isCredit, methodLabel, COLORS, acctColor, catColor, defaultSettings, legs, balances, monthOf, monthRange, monthSummary, fixedStatus, dueDate, workbookSpec, toWorkbook, toInt, sortTx, outCats, acctName, addMonth, lastDay };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -489,6 +556,53 @@ function rList() {
   document.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filt = b.dataset.f; render(); });
 }
 
+let per = 'day', perOpen = '', chartRO = null;
+const WDS = ['일', '월', '화', '수', '목', '금', '토'];
+function perLabel(r, short) {
+  if (per === 'day') { const wd = new Date(r.from + 'T00:00:00').getDay(); return short ? String(+r.from.slice(8)) : `${+r.from.slice(5, 7)}/${+r.from.slice(8)} (${WDS[wd]})`; }
+  if (per === 'week') return short ? `${+r.from.slice(5, 7)}/${+r.from.slice(8)}` : `${+r.from.slice(5, 7)}/${+r.from.slice(8)} ~ ${+r.to.slice(5, 7)}/${+r.to.slice(8)}`;
+  return short ? `${+r.key.slice(5)}월` : `${r.key.slice(0, 4)}년 ${+r.key.slice(5)}월`;
+}
+function periodBlock() {
+  const rows = Core.periodRows(S, TX, per, month, todayStr());
+  const tot = rows.reduce((a, r) => ({ in: a.in + r.in, out: a.out + r.out }), { in: 0, out: 0 });
+  const body = rows.map(r => {
+    const open = perOpen === r.key, list = open ? Core.sortTx(TX).filter(t => t.date >= r.from && t.date <= r.to).reverse() : [];
+    const zero = !r.in && !r.out;
+    return `<tr class="prow${zero ? ' zero' : ''}${open ? ' open' : ''}" data-pk="${esc(r.key)}"><td>${esc(perLabel(r))}</td><td class="num" style="color:var(--in)">${r.in ? won(r.in) : '–'}</td><td class="num" style="color:var(--out)">${r.out ? won(r.out) : '–'}</td><td class="num">${zero ? '–' : won(r.net)}</td></tr>`
+      + (open ? `<tr class="pdet"><td colspan="4">${list.length ? list.map(txRow).join('') : '<div class="empty">거래 없음</div>'}</td></tr>` : '');
+  }).join('');
+  return `<div class="seg s3 per">${[['day', '일별'], ['week', '주간'], ['month', '월별']].map(([v, n]) => `<button data-per="${v}" aria-pressed="${per === v}">${n}</button>`).join('')}</div>
+    ${per === 'month' ? '' : mnav()}
+    <div class="sub" style="margin:4px 0 6px">${per === 'week' ? '월~일 기준 · 달에 걸친 주는 7일 전체 합계' : per === 'month' ? '기록 첫 달 ~ 이번 달' : '선택한 달의 날짜별'} · 이체·카드대금 제외</div>
+    <div class="legend"><span><i style="background:var(--in)"></i>입금 ${won(tot.in)}</span><span><i style="background:var(--out)"></i>지출 ${won(tot.out)}</span></div>
+    <div class="pfig" id="pfig"><svg id="psvg" role="img" aria-label="기간별 입금·지출 막대그래프"></svg></div>
+    <table class="ptab"><thead><tr><th>${per === 'day' ? '날짜' : per === 'week' ? '주간' : '월'}</th><th class="num">입금</th><th class="num">지출</th><th class="num">차액</th></tr></thead><tbody>${body}</tbody>
+    <tfoot><tr><td>합계</td><td class="num" style="color:var(--in)">${won(tot.in)}</td><td class="num" style="color:var(--out)">${won(tot.out)}</td><td class="num">${won(tot.in - tot.out)}</td></tr></tfoot></table>
+    <div class="sub" style="margin-top:6px">행이나 막대를 누르면 그 기간의 거래가 펼쳐집니다.</div>`;
+}
+function drawPeriodChart() {
+  const svg = $('#psvg'); if (!svg) return;
+  const rows = Core.periodRows(S, TX, per, month, todayStr());
+  const W = svg.clientWidth, H = svg.clientHeight; if (!W || !H) return;
+  const pl = 4, pr = 4, pt = 8, pb = 18, iw = W - pl - pr, ih = H - pt - pb;
+  const mx = Math.max(1, ...rows.map(r => Math.max(r.in, r.out)));
+  const gw = iw / Math.max(rows.length, 1), bw = Math.max(1.5, Math.min(14, gw * 0.36));
+  const step = per === 'day' ? (W < 420 ? 5 : 2) : 1;
+  let h = `<line x1="${pl}" x2="${W - pr}" y1="${pt + ih}" y2="${pt + ih}" stroke="var(--line)"/>`;
+  rows.forEach((r, i) => {
+    const cx = pl + gw * i + gw / 2, hi = r.in / mx * ih, ho = r.out / mx * ih, sel = perOpen === r.key;
+    if (sel) h += `<rect x="${pl + gw * i}" y="${pt}" width="${gw}" height="${ih}" fill="var(--soft)"/>`;
+    if (r.in) h += `<rect x="${cx - bw - 0.5}" y="${pt + ih - hi}" width="${bw}" height="${hi}" fill="var(--in)" rx="1"/>`;
+    if (r.out) h += `<rect x="${cx + 0.5}" y="${pt + ih - ho}" width="${bw}" height="${ho}" fill="var(--out)" rx="1"/>`;
+    h += `<rect x="${pl + gw * i}" y="0" width="${gw}" height="${H}" fill="transparent" data-pk="${esc(r.key)}" style="cursor:pointer"/>`;
+    if ((per === 'day' && ((i + 1) % step === 0 || i === 0)) || per !== 'day') if (per !== 'month' || rows.length <= 8 || i % Math.ceil(rows.length / 8) === 0)
+      h += `<text x="${cx}" y="${H - 4}" text-anchor="middle" font-size="10" fill="var(--mut)">${esc(perLabel(r, true))}</text>`;
+  });
+  svg.innerHTML = h;
+  svg.querySelectorAll('[data-pk]').forEach(el => el.onclick = () => { perOpen = perOpen === el.dataset.pk ? '' : el.dataset.pk; render(); });
+}
+
 function rSum() {
   const ms = Core.monthSummary(S, TX, month);
   const cats = Object.entries(ms.byCat).sort((a, b) => b[1] - a[1]);
@@ -497,7 +611,7 @@ function rSum() {
   const meth = [['bank', '통장 출금', '#546e7a'], ['check', '체크카드', '#00897b'], ['credit', '신용카드', '#c2185b']], mm = Math.max(1, ...meth.map(x => ms.byMethod[x[0]]));
   const cardOut = c => TX.filter(t => t.type === 'out' && t.method === 'check' && t.card === c.id && Core.monthOf(t.date) === month).reduce((a, t) => a + t.amount, 0);
   const months = Core.monthRange(S, TX, todayStr()).slice(-6), A = Core.allAccts(S);
-  $('#v-sum').innerHTML = mnav() + `
+  $('#v-sum').innerHTML = `<h2 style="margin-top:14px">기간별 입금·지출</h2>` + periodBlock() + `<h2>${esc(month.slice(0, 4))}년 ${+month.slice(5)}월 상세</h2>` + (per === 'month' ? mnav() : '') + `
     <div class="io"><div><div class="k">수입</div><div class="num cin">${won(ms.income)}</div></div><div><div class="k">지출</div><div class="num cout">${won(ms.expense)}</div></div><div><div class="k">순증감</div><div class="num">${won(ms.net)}</div></div></div>
     <h2>결제수단별 지출</h2>
     ${meth.map(([k, n, c]) => `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between"><span><span class="dot" style="--c:${c}"></span>${n}</span><span class="num">${won(ms.byMethod[k])}</span></div><div class="bar"><i style="width:${(ms.byMethod[k] / mm * 100).toFixed(1)}%;--c:${c}"></i></div></div>`).join('')}
@@ -513,6 +627,11 @@ function rSum() {
     ${months.map(m => { const x = Core.monthSummary(S, TX, m); return `<tr><td>${esc(m)}</td><td class="num" style="color:var(--in)">${won(x.income)}</td><td class="num" style="color:var(--out)">${won(x.expense)}</td><td class="num">${won(A.reduce((a, c) => a + x.byAcct[c.id].end, 0))}</td></tr>`; }).join('')}
     </tbody></table>`;
   bindMnav();
+  document.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { per = b.dataset.per; perOpen = ''; render(); });
+  document.querySelectorAll('tr.prow').forEach(tr => tr.onclick = () => { perOpen = perOpen === tr.dataset.pk ? '' : tr.dataset.pk; render(); });
+  document.querySelectorAll('tr.pdet').forEach(tr => bindRows(tr));
+  if (chartRO) chartRO.disconnect();
+  const fig = $('#pfig'); if (fig && window.ResizeObserver) { chartRO = new ResizeObserver(drawPeriodChart); chartRO.observe(fig); } drawPeriodChart();
 }
 
 let delFix = -1, delCard = -1;
@@ -553,7 +672,7 @@ function rSet() {
     <h2>항목 목록</h2>
     ${catList('outCats', '지출 항목 (고정지출 항목은 자동 포함)')}
     ${catList('inCats', '수입 항목')}
-    <div class="sub" style="margin:18px 0">저장 위치: 이 휴대폰 · ${store && store.persisted ? '보존 저장 승인됨' : '일반 저장'} · 앱 버전 2.1</div>`;
+    <div class="sub" style="margin:18px 0">저장 위치: 이 휴대폰 · ${store && store.persisted ? '보존 저장 승인됨' : '일반 저장'} · 앱 버전 2.2</div>`;
   const save = () => saveSettings();
   document.querySelectorAll('[data-s]').forEach(el => el.onchange = () => { S.startDate = el.value || S.startDate; save(); });
   document.querySelectorAll('[data-a]').forEach(el => el.onchange = () => { S.accounts[+el.dataset.a].start = Core.toInt(el.value); el.value = won(S.accounts[+el.dataset.a].start); save(); });

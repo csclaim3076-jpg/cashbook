@@ -114,6 +114,28 @@ const Core = (() => {
     return { income, expense, net: income - expense, byCat, byAcct, byMethod };
   }
 
+  // ---------- 기간별 합계 (이체·카드대금 제외) ----------
+  function addDays(d, n) { const t = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) + n * 864e5; return new Date(t).toISOString().slice(0, 10); }
+  function mondayOf(d) { const wd = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10))).getUTCDay(); return addDays(d, -((wd + 6) % 7)); }
+  function sumRange(txs, from, to) {
+    let i = 0, o = 0;
+    for (const t of txs) { if (t.date < from || t.date > to) continue; if (t.type === 'in') i += t.amount; else if (t.type === 'out') o += t.amount; }
+    return { in: i, out: o, net: i - o };
+  }
+  function periodRows(s, txs, kind, month, today) {
+    const rows = [];
+    if (kind === 'day') {
+      const ld = lastDay(month);
+      for (let d = 1; d <= ld; d++) { const ds = month + '-' + String(d).padStart(2, '0'); rows.push({ key: ds, from: ds, to: ds, ...sumRange(txs, ds, ds) }); }
+    } else if (kind === 'week') {
+      const first = month + '-01', last = month + '-' + String(lastDay(month)).padStart(2, '0');
+      for (let w = mondayOf(first); w <= last; w = addDays(w, 7)) { const e = addDays(w, 6); rows.push({ key: w, from: w, to: e, ...sumRange(txs, w, e) }); }
+    } else {
+      for (const m of monthRange(s, txs, today)) { const e = m + '-' + String(lastDay(m)).padStart(2, '0'); rows.push({ key: m, from: m + '-01', to: e, ...sumRange(txs, m + '-01', e) }); }
+    }
+    return rows;
+  }
+
   function dueDate(month, day) {
     const ld = lastDay(month); const d = day === '' || day == null ? ld : Math.min(Number(day), ld);
     return month + '-' + String(d).padStart(2, '0');
@@ -250,10 +272,49 @@ const Core = (() => {
       fx.push(row);
     });
 
+    // ④ 기간별 (일별·주간) — 기록 첫날 ~ 출력일
+    const pd = [];
+    const dates = txs.map(t => t.date).sort();
+    pd.push([TITLE('기간별 입금·지출 합계 (이체·카드대금 제외, 주간 = 월~일)')]);
+    if (dates.length) {
+      const d0 = dates[0], d1 = dates[dates.length - 1] > today ? dates[dates.length - 1] : today;
+      pd.push([]);
+      pd.push([TITLE('일별')]);
+      pd.push(['날짜', '요일', '입금', '지출', '차액'].map(H));
+      const WDK = ['일', '월', '화', '수', '목', '금', '토'];
+      const dayStart = pd.length + 1;
+      for (let d = d0; d <= d1; d = addDays(d, 1)) {
+        const r = pd.length + 1, x = sumRange(txs, d, d);
+        const wd = new Date(d + 'T00:00:00Z').getUTCDay();
+        pd.push([{ t: 'n', v: serial(d), z: DATE }, S(WDK[wd], undefined, wd === 0 ? fontOf(COLORS.type.out) : wd === 6 ? fontOf(COLORS.type.in) : undefined),
+          { ...N(x.in, `SUMIFS(${rng('F')},${rng('A')},A${r},${rng('D')},"입금")`), st: fontOf(COLORS.type.in) },
+          { ...N(x.out, `SUMIFS(${rng('G')},${rng('A')},A${r},${rng('D')},"출금")`), st: fontOf(COLORS.type.out) },
+          N(x.net, `C${r}-D${r}`)]);
+      }
+      const dayEnd = pd.length;
+      const all = sumRange(txs, d0, d1);
+      pd.push([H('합계'), H(''), N(all.in, `SUM(C${dayStart}:C${dayEnd})`), N(all.out, `SUM(D${dayStart}:D${dayEnd})`), N(all.net, `SUM(E${dayStart}:E${dayEnd})`)]);
+      pd.push([]);
+      pd.push([TITLE('주간')]);
+      pd.push(['시작(월)', '종료(일)', '입금', '지출', '차액'].map(H));
+      const wkStart = pd.length + 1;
+      for (let w = mondayOf(d0); w <= d1; w = addDays(w, 7)) {
+        const r = pd.length + 1, e = addDays(w, 6), x = sumRange(txs, w, e);
+        pd.push([{ t: 'n', v: serial(w), z: DATE }, { t: 'n', v: serial(e), z: DATE },
+          { ...N(x.in, `SUMIFS(${rng('F')},${rng('A')},">="&A${r},${rng('A')},"<="&B${r},${rng('D')},"입금")`), st: fontOf(COLORS.type.in) },
+          { ...N(x.out, `SUMIFS(${rng('G')},${rng('A')},">="&A${r},${rng('A')},"<="&B${r},${rng('D')},"출금")`), st: fontOf(COLORS.type.out) },
+          N(x.net, `C${r}-D${r}`)]);
+      }
+      const wkEnd = pd.length;
+      const wa = sumRange(txs, mondayOf(d0), addDays(mondayOf(d1), 6));
+      pd.push([H('합계'), H(''), N(wa.in, `SUM(C${wkStart}:C${wkEnd})`), N(wa.out, `SUM(D${wkStart}:D${wkEnd})`), N(wa.net, `SUM(E${wkStart}:E${wkEnd})`)]);
+    } else pd.push([S('기록 없음')]);
+
     return [
       { name: '거래내역', rows: tx, cols: [11, 9, 13, 9, 18, 12, 12, 18, 13, 18] },
       { name: '월별요약', rows: sm, cols: [16, 14, 13, 13, 13, ...A.map(() => 14), 13] },
       { name: '고정지출', rows: fx, cols: [12, ...s.fixed.flatMap(() => [14, 10])] },
+      { name: '기간별', rows: pd, cols: [12, 12, 14, 14, 14] },
     ];
   }
 
@@ -274,6 +335,6 @@ const Core = (() => {
     return wb;
   }
 
-  return { allAccts, normalize, cardOf, isCredit, methodLabel, COLORS, acctColor, catColor, defaultSettings, legs, balances, monthOf, monthRange, monthSummary, fixedStatus, dueDate, workbookSpec, toWorkbook, toInt, sortTx, outCats, acctName, addMonth, lastDay };
+  return { periodRows, sumRange, mondayOf, addDays, allAccts, normalize, cardOf, isCredit, methodLabel, COLORS, acctColor, catColor, defaultSettings, legs, balances, monthOf, monthRange, monthSummary, fixedStatus, dueDate, workbookSpec, toWorkbook, toInt, sortTx, outCats, acctName, addMonth, lastDay };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
